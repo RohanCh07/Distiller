@@ -166,6 +166,7 @@ def ask(client, text="my card has not arrived", tagged=True, **extra):
 
 
 def calls(app):
+    wait_background(app)  # calls are logged after the answer is sent
     return app.state.store.query("SELECT * FROM calls ORDER BY id")
 
 
@@ -267,6 +268,58 @@ def test_serve_student_crash_fails_open(gateway):
     r = ask(client)
     assert r.status_code == 200 and r.headers["x-distiller-route"] == "fallback"
     assert r.json()["choices"][0]["message"]["content"] == "card_arrival"
+
+
+def test_serve_overload_goes_to_the_teacher(gateway):
+    """More requests than the student can take: the teacher answers, nobody waits in line."""
+    import asyncio
+
+    class SlowStudent(FakeStudent):
+        def answer(self, inputs):
+            time.sleep(0.05)
+            return super().answer(inputs)
+
+    _client, app, up = gateway(
+        "serve", student=SlowStudent(), audit_rate=0, performance={"student_max_waiting": 2}
+    )
+
+    async def burst():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://gw") as c:
+            body = {"model": "m", "messages": [{"role": "user", "content": "card?"}]}
+            headers = {"X-Distiller-Task": "banking77"}
+            rs = await asyncio.gather(
+                *(c.post("/v1/chat/completions", json=body, headers=headers) for _ in range(8))
+            )
+            await asyncio.wait(app.state.background)
+        assert all(r.status_code == 200 for r in rs)
+        return [r.headers["x-distiller-route"] for r in rs]
+
+    routes = asyncio.run(burst())
+    assert routes.count("student") >= 2 and routes.count("fallback") >= 4
+    assert len(up.chat_calls()) == routes.count("fallback")
+
+
+def test_a_broken_database_does_not_stop_answers(gateway):
+    client, app, up = gateway("serve", student=FakeStudent(), audit_rate=0)
+    ask(client)
+    wait_background(app)
+
+    def broken(batch):
+        raise OSError("disk full")
+
+    app.state.gateway.new_calls.fn = broken
+    r = ask(client)
+    assert r.status_code == 200 and r.headers["x-distiller-route"] == "student"
+    assert len(calls(app)) == 1  # only the call before the failure
+
+
+@pytest.mark.parametrize("body", [b"not json", b"[1, 2]", b""])
+def test_a_bad_request_body_is_a_400_in_the_openai_shape(gateway, body):
+    client, app, up = gateway("observe")
+    r = client.post("/v1/chat/completions", content=body)
+    assert r.status_code == 400 and "JSON" in r.json()["error"]["message"]
+    assert up.chat_calls() == [] and calls(app) == []
 
 
 def test_serve_without_student_uses_teacher(gateway):
@@ -534,6 +587,7 @@ def test_exported_logs_are_valid_training_data(gateway, tmp_path):
     texts = [f"add money {i}" for i in range(5)] + [f"card late {i}" for i in range(5)]
     for t in texts:
         ask(client, t)
+    wait_background(app)
     out = tmp_path / "exported.jsonl"
     with out.open("w") as f:
         for row in app.state.store.export_training_rows("banking77"):
@@ -556,6 +610,7 @@ def test_cli_logs_export_and_stats(gateway, tmp_path):
     client, app, _ = gateway("observe")
     ask(client, "one")
     ask(client, "two")
+    wait_background(app)
     cfg = tmp_path / "distiller.yaml"
     cfg.write_text(f"database: {tmp_path / 'gw.db'}\n")
     out = tmp_path / "data.jsonl"
@@ -568,3 +623,40 @@ def test_cli_logs_export_and_stats(gateway, tmp_path):
     assert json.loads(res.output)["tasks"][0]["calls"] == 2
     res = runner.invoke(cli, ["task", "mode", "banking77", "serve", "-c", str(cfg)])
     assert res.exit_code == 0 and app.state.store.get_mode("banking77") == "serve"
+
+
+def test_concurrent_serve_requests_are_batched(gateway):
+    """Requests arriving together share one student call (micro-batching)."""
+    import asyncio
+
+    from distiller.serving.registry import Answer
+
+    class BatchStudent(FakeStudent):
+        max_batch = 32
+
+        def __init__(self):
+            super().__init__()
+            self.batches: list[int] = []
+
+        def answer(self, inputs):
+            time.sleep(0.02)  # a forward pass
+            self.batches.append(len(inputs))
+            return [Answer("card_arrival", 0.99, True) for _ in inputs]
+
+    student = BatchStudent()
+    _client, app, up = gateway("serve", student=student, audit_rate=0)
+
+    async def burst():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://gw") as c:
+            body = {"model": "m", "messages": [{"role": "user", "content": "card?"}]}
+            headers = {"X-Distiller-Task": "banking77"}
+            rs = await asyncio.gather(
+                *(c.post("/v1/chat/completions", json=body, headers=headers) for _ in range(20))
+            )
+            await asyncio.wait(app.state.background)  # logging, on this event loop
+        return [r.headers["x-distiller-route"] for r in rs]
+
+    assert asyncio.run(burst()) == ["student"] * 20
+    assert sum(student.batches) == 20 and len(student.batches) < 20
+    assert len(calls(app)) == 20 and up.chat_calls() == []

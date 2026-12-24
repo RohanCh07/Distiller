@@ -12,8 +12,10 @@ An OpenAI-compatible proxy (`POST /v1/chat/completions`, `GET /v1/models`). Apps
 | `serve` | student if confident and valid, else teacher | every call; fallbacks are new training data |
 
 Switch live: `distiller task mode <task> <mode>`, the dashboard, or
-`POST /admin/tasks/<task>/mode {"mode": "serve"}`. Modes live in the database, so every gateway
-instance sees the change on the next request.
+`POST /admin/tasks/<task>/mode {"mode": "serve"}`. Modes live in the database. The gateway that
+made the change applies it on the next request; other gateways (and changes made with the CLI)
+follow within `performance.cache_seconds` (default 1 s), the time modes and API keys are cached
+in memory.
 
 Anything that breaks inside Distiller sends the request to the teacher (fail open). If the
 teacher itself is unreachable the app gets a 502 in the OpenAI error shape.
@@ -94,3 +96,23 @@ The page itself holds no data; it reads the endpoints below with the admin key (
 | `POST /admin/tasks/{task}/reload` | admin | reload the student from disk |
 | `POST /admin/tasks/{task}/retrain` | admin | queue a retrain |
 | `GET /admin/discover` | admin | candidate tasks in untagged traffic |
+
+## Performance
+
+Settings under `performance:` in `distiller.yaml`. The defaults suit most setups.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `cache_seconds` | 1.0 | How long modes and API keys are cached (0 turns the cache off) |
+| `student_batch_size` | 32 | Most requests a student answers in one model pass |
+| `student_max_waiting` | 512 | Requests that may wait for a student; beyond this the teacher answers |
+| `log_batch_size` | 256 | Most calls written to the database in one transaction |
+| `log_max_waiting` | 10000 | Calls that may wait to be logged; beyond this they are answered but not logged |
+
+`teacher.max_connections` (default 1000) limits the requests to the teacher in flight at once.
+
+Calls are logged just after the answer is sent, so a call can take a moment to show up in the
+dashboard. On shutdown the gateway waits up to 10 seconds for logging and audits to finish.
+
+One gateway process uses one CPU core for request handling. To use more, run several workers
+or machines on one Postgres database ([deployment](deployment.md)).

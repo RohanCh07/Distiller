@@ -45,7 +45,7 @@ report.md + best.json
 POST /v1/chat/completions
   auth: X-Distiller-Key or Bearer dk-... (required if security.require_api_key / hosted)
   task = header | system-prompt match | unassigned:<hash>
-  mode = DB override | distiller.yaml | observe
+  mode = DB override | distiller.yaml | observe   (cached in memory, performance.cache_seconds)
   off     → teacher
   observe → teacher, log
   shadow  → teacher, log; background: student answers, agreement logged
@@ -55,7 +55,24 @@ POST /v1/chat/completions
   stream: student answer sent as chunks; teacher streams relayed and captured for logging
   PII scrubbed (and content encrypted) before storage; drift → shadow + retrain job
   any internal error → teacher (fail open)
+
+  after the answer is sent (gateway/quality.py): log, compare, audit, promote or demote
 ```
+
+### What keeps it fast
+
+- **The event loop only moves bytes.** Models and databases block, so they run in worker threads.
+- **Concurrent work is batched** (`gateway/batching.py`): requests that arrive while the student
+  is busy share its next pass; logged calls share a transaction. No timer: an idle student
+  answers at once, and a busy one gets bigger batches.
+- **Nothing waits for the log.** Calls are written after the answer is sent.
+- **Queues are bounded.** If the student falls behind, the teacher answers.
+- **Modes and API keys are cached** for `performance.cache_seconds`; a change made through the
+  same gateway applies at once.
+- **Teacher connections are reused**, up to `teacher.max_connections` (`http_client.py`).
+- **vLLM students are asked directly**, all at the same time: vLLM does its own batching.
+- **More processes, more throughput:** gateways share nothing but the database, so run several
+  workers or machines on one Postgres.
 
 ## Code map
 
@@ -77,20 +94,30 @@ POST /v1/chat/completions
 | `eval/report.py` | `results.json` + `report.md` |
 | `engine.py` | `run(spec)`: the engine flow |
 | `teacher.py` | Teacher client: `label`, `augment` |
-| `serving/registry.py` | `LoadedStudent`: model + calibration + threshold → `answer()` |
 | `gateway/config.py` | `distiller.yaml` schema, modes |
-| `gateway/app.py` | FastAPI app: proxy, modes, audits, `/stats`, `/dashboard`, admin API |
-| `tasks/identify.py` | Which task a request belongs to |
-| `router/policy.py` | Audit sampling, drift check / auto-demotion |
-| `storage/db.py` | SQLite or Postgres: calls, modes, events, keys, retrain jobs, accounts, invoices |
-| `tasks/discover.py` | Find distillable tasks in untagged traffic |
+| `gateway/app.py` | Builds the FastAPI app; its docstring is a reading guide |
+| `gateway/routes/` | Endpoints: `openai.py` (`/v1`), `admin.py` (`/admin`), `stats.py` (`/stats`, `/dashboard`) |
+| `gateway/auth.py` | Gateway keys, admin checks, hosted-tier accounts, upstream auth |
+| `gateway/routing.py` | **The core:** per request, who answers (off / observe / shadow / serve) |
+| `gateway/quality.py` | After the answer: logging, shadow comparison, audits, promotion, drift demotion |
+| `gateway/state.py` | `Gateway`: config, store, teacher client, loaded students, queues, model reloads |
+| `gateway/batching.py` | `Batcher`: concurrent requests → one model pass, one transaction |
+| `gateway/cache.py` | `StoreCache`: modes and API keys in memory |
+| `gateway/teacher_client.py` | The big model upstream: plain calls and relayed streams |
+| `gateway/openai_format.py` | OpenAI response shapes, student SSE, teacher SSE parsing |
+| `gateway/identify.py` | Which task a request belongs to |
+| `gateway/insights.py` | Per-task dashboard numbers (confidence, calibration, latency) |
+| `http_client.py` | Async HTTP client for the teacher and vLLM students |
+| `storage/db.py` | `Store`, assembled from one module per topic: `calls.py`, `modes.py`, `metrics.py`, `keys.py`, `jobs.py`, `accounts.py` |
+| `storage/base.py`, `connection.py`, `schema.py` | Scrubbing + encryption of stored content; SQLite / Postgres connections; tables and indexes |
 | `security/` | API keys (`keys.py`), PII scrubbing (`pii.py`), encryption at rest (`crypto.py`) |
-| `serving/registry.py` | `LoadedStudent` (in-process) and `RemoteStudent` (vLLM) |
+| `serving/registry.py` | A student + calibration + threshold: `LoadedStudent` (in-process), `RemoteStudent` (vLLM) |
+| `automation/discover.py` | Find distillable tasks in untagged traffic |
 | `automation/retrain.py` | Retrain jobs: original + logged data, publish if promotable |
 | `hosted/billing.py` | Share-of-savings invoices per account and month |
 | `onboarding.py` | `distiller init` and `distiller doctor` |
-| `gateway/static/dashboard.html` | The dashboard (reads `/stats`, `/stats/timeseries`) |
-| `cli.py` | All `distiller ...` commands (reference: docs/cli.md) |
+| `gateway/static/dashboard.html` | The dashboard (reads `/stats`, `/stats/timeseries`, `/stats/task/<task>`, `/stats/recent`) |
+| `cli/` | `distiller ...` commands, one module per group: `engine`, `gateway`, `onboarding`, `keys`, `hosted` (reference: docs/cli.md) |
 
 ## Commands
 

@@ -3,10 +3,7 @@ import threading
 
 import yaml
 
-from distiller.data.pipeline import prepare
-from distiller.spec import TaskSpec
-from distiller.storage.db import Store
-from distiller.tasks.discover import (
+from distiller.automation.discover import (
     adopt,
     classify_group,
     discover,
@@ -14,6 +11,9 @@ from distiller.tasks.discover import (
     suggest_name,
     write_candidate,
 )
+from distiller.data.pipeline import prepare
+from distiller.spec import TaskSpec
+from distiller.storage.db import Store
 
 
 def _log_group(store, group, system, pairs):

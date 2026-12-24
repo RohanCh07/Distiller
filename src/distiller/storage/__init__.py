@@ -1,1 +1,1 @@
-"""SQLite store for gateway calls, task modes and events."""
+"""Storage for gateway calls, modes, events, keys, jobs and accounts (SQLite or Postgres)."""

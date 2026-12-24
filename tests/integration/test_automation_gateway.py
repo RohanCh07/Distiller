@@ -149,6 +149,7 @@ def test_admin_retrain_and_discover_endpoints(tmp_path):
                     ],
                 },
             )
+        wait_background(app)
         found = client.get("/admin/discover?min_calls=10").json()["candidates"]
         assert found[0]["calls"] == 12 and found[0]["type"] == "classification"
         assert found[0]["name"] == "sort_email_folder"

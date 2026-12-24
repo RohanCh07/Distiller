@@ -1,6 +1,6 @@
+from distiller.gateway import quality
 from distiller.gateway.config import DemoteSettings, GatewayConfig
-from distiller.router import policy
-from distiller.router.policy import check_drift, should_audit
+from distiller.gateway.quality import check_drift, should_audit
 from distiller.storage.db import Store
 
 
@@ -11,7 +11,7 @@ def _config(db_url, **demote):
 def test_should_audit_rate(tmp_path, monkeypatch):
     assert not should_audit(GatewayConfig(audit_rate=0))
     assert should_audit(GatewayConfig(audit_rate=1))
-    monkeypatch.setattr(policy.random, "random", lambda: 0.3)
+    monkeypatch.setattr(quality.random, "random", lambda: 0.3)
     assert should_audit(GatewayConfig(audit_rate=0.31))
     assert not should_audit(GatewayConfig(audit_rate=0.3))
 

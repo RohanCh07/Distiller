@@ -1,7 +1,9 @@
 """Remote (vLLM) students, the serve-vllm command, and several gateways on one database."""
 
+import asyncio
 import json
 import math
+import time
 
 import httpx
 import pytest
@@ -14,7 +16,7 @@ from distiller.gateway.app import create_app
 from distiller.gateway.config import GatewayConfig, ServingSettings
 from distiller.serving.registry import RemoteStudent, load_student
 from distiller.spec import TaskSpec
-from tests.integration.test_gateway import FakeStudent, FakeUpstream
+from tests.integration.test_gateway import FakeStudent, FakeUpstream, wait_background
 
 SCHEMA = {
     "type": "object",
@@ -78,6 +80,10 @@ class FakeVLLM:
         )
 
 
+def answer(student, text="x"):
+    return asyncio.run(student.answer_async(text))
+
+
 def test_remote_student_request_and_confidence(tmp_path):
     vllm = FakeVLLM()
     s = RemoteStudent(
@@ -86,7 +92,7 @@ def test_remote_student_request_and_confidence(tmp_path):
         api_key="sk-v",
         transport=httpx.MockTransport(vllm),
     )
-    [ans] = s.answer(["Rs 450 debited"])
+    ans = answer(s, "Rs 450 debited")
     assert ans.output == {"amount": 450.0}
     assert ans.confidence == pytest.approx(math.exp((-0.01 - 0.02 - 0.05) / 3))
     assert ans.confident
@@ -103,13 +109,13 @@ def test_remote_student_invalid_or_unsure_output_is_not_confident(tmp_path):
         "http://v/v1",
         transport=httpx.MockTransport(FakeVLLM('{"amount": "x"}')),
     )
-    assert bad.answer(["x"])[0].output is None and not bad.answer(["x"])[0].confident
+    assert answer(bad).output is None and not answer(bad).confident
     unsure = RemoteStudent(
         _model_dir(tmp_path / "b"),
         "http://v/v1",
         transport=httpx.MockTransport(FakeVLLM(logprobs=(-3.0, -2.0))),
     )
-    assert not unsure.answer(["x"])[0].confident
+    assert not answer(unsure).confident
 
 
 def test_remote_student_applies_calibration(tmp_path):
@@ -119,7 +125,7 @@ def test_remote_student_applies_calibration(tmp_path):
         "http://v/v1",
         transport=httpx.MockTransport(FakeVLLM(logprobs=(0.0,))),
     )
-    [ans] = s.answer(["x"])
+    ans = answer(s)
     assert ans.confidence == pytest.approx(0.5) and not ans.confident
 
 
@@ -158,7 +164,7 @@ def test_gateway_serves_from_remote_student(tmp_path):
     app = create_app(cfg, transport=httpx.MockTransport(up))
     with TestClient(app) as client:
         assert client.get("/health").json()["students"] == ["tx"]
-        app.state.students["tx"].client = httpx.Client(
+        app.state.students["tx"].client = httpx.AsyncClient(
             base_url="http://v/v1", transport=httpx.MockTransport(FakeVLLM())
         )
         r = client.post(
@@ -169,6 +175,32 @@ def test_gateway_serves_from_remote_student(tmp_path):
         assert r.headers["x-distiller-route"] == "student"
         assert json.loads(r.json()["choices"][0]["message"]["content"]) == {"amount": 450.0}
         assert up.chat_calls() == []
+
+
+def test_remote_students_are_asked_concurrently(tmp_path):
+    """vLLM batches by itself, but only if the requests reach it at the same time."""
+    waiting, most = 0, 0
+
+    async def vllm(request):
+        nonlocal waiting, most
+        waiting += 1
+        most = max(most, waiting)
+        await asyncio.sleep(0.02)
+        waiting -= 1
+        return FakeVLLM()(request)
+
+    student = RemoteStudent(
+        _model_dir(tmp_path), "http://v/v1", transport=httpx.MockTransport(vllm)
+    )
+    cfg = GatewayConfig.model_validate({"database": str(tmp_path / "gw.db")})
+    gw = create_app(cfg).state.gateway
+    gw.students["tx"] = student
+
+    async def burst():
+        return await asyncio.gather(*(gw.answer("tx", f"message {i}") for i in range(10)))
+
+    assert [a.output for a in asyncio.run(burst())] == [{"amount": 450.0}] * 10
+    assert most == 10
 
 
 def test_serve_vllm_command(tmp_path):
@@ -213,20 +245,27 @@ def _ask(client):
 
 
 def test_mode_change_on_one_instance_applies_to_all(tmp_path, db_url):
-    a, b = _two_gateways(tmp_path, db_url, audit_rate=0)
+    # Each gateway caches modes briefly (performance.cache_seconds); others follow after it.
+    a, b = _two_gateways(tmp_path, db_url, audit_rate=0, performance={"cache_seconds": 0.2})
     with TestClient(a) as ca, TestClient(b) as cb:
         for app in (a, b):
             app.state.students["banking77"] = FakeStudent()
         assert _ask(cb).headers["x-distiller-route"] == "teacher"
         ca.post("/admin/tasks/banking77/mode", json={"mode": "serve"})
-        assert _ask(cb).headers["x-distiller-route"] == "student"
-        assert cb.get("/stats").json()["tasks"][0]["calls"] == 2  # both see all traffic
+        assert _ask(ca).headers["x-distiller-route"] == "student"  # this gateway: at once
+        time.sleep(0.25)
+        assert _ask(cb).headers["x-distiller-route"] == "student"  # the other: within the TTL
+        wait_background(a)
+        wait_background(b)
+        assert cb.get("/stats").json()["tasks"][0]["calls"] == 3  # both see all traffic
 
 
 def test_keys_created_once_work_everywhere(tmp_path, db_url):
     from distiller.security.keys import generate_key, hash_key
 
-    a, b = _two_gateways(tmp_path, db_url, security={"require_api_key": True})
+    a, b = _two_gateways(
+        tmp_path, db_url, security={"require_api_key": True}, performance={"cache_seconds": 0.2}
+    )
     with TestClient(a), TestClient(b) as cb:
         key = generate_key()
         a.state.store.add_api_key("web", hash_key(key), "app")
@@ -237,6 +276,7 @@ def test_keys_created_once_work_everywhere(tmp_path, db_url):
         )
         assert r.status_code == 200
         a.state.store.revoke_api_key("web")
+        time.sleep(0.25)  # b's key cache expires
         assert _ask(cb).status_code == 401
 
 

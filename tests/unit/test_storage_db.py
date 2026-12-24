@@ -1,6 +1,8 @@
 import json
 import threading
 
+import pytest
+
 from distiller.storage.db import Store
 
 
@@ -117,3 +119,39 @@ def test_concurrent_writes(db_url):
     for t in threads:
         t.join()
     assert store.stats()[0]["calls"] == 400
+
+
+def test_log_calls_batch_returns_ids_in_order(tmp_path):
+    store = Store(tmp_path / "b.db")
+    ids = store.log_calls(
+        [{"task": "t", "mode": "observe", "route": "teacher", "input": str(i)} for i in range(5)]
+    )
+    assert ids == sorted(ids) and len(set(ids)) == 5
+    assert [store.get_call(i)["input"] for i in ids] == [str(i) for i in range(5)]
+
+
+def test_version_changes_on_mode_and_key_changes(tmp_path):
+    store = Store(tmp_path / "v.db")
+    v0 = store.version
+    store.set_mode("t", "serve")
+    store.add_api_key("k", "hash", "app")
+    store.revoke_api_key("k")
+    assert store.version is not v0
+
+
+def test_a_failed_write_leaves_nothing_behind(db_url):
+    store = Store(db_url)
+    good = {"task": "t", "mode": "observe", "route": "teacher", "input": "x"}
+    with pytest.raises(Exception, match="(?i)null"):
+        store.log_calls([good, {**good, "task": None}])  # task is NOT NULL
+    assert store.query("SELECT id FROM calls") == []
+    store.log_call(**good)  # and the connection still works
+    assert len(store.query("SELECT id FROM calls")) == 1
+
+
+def test_long_logs_are_read_page_by_page(db_url):
+    store = Store(db_url)
+    row = {"task": "t", "mode": "observe", "route": "teacher", "teacher_output": "a"}
+    store.log_calls([{**row, "input": str(i), "request": []} for i in range(2500)])
+    assert [r["input"] for r in store.iter_calls(task="t")] == [str(i) for i in range(2500)]
+    assert sum(1 for _ in store.export_training_rows("t")) == 2500

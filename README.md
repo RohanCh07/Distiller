@@ -92,13 +92,13 @@ Distiller/
 │   ├── engine.py           the full train → evaluate → calibrate flow
 │   ├── teacher.py          big-model client: label + augment
 │   ├── serving/            load a trained student with its routing settings
-│   ├── gateway/            OpenAI-compatible proxy, modes, dashboard
-│   ├── router/ tasks/ storage/   routing policy, task identification + discovery, SQLite/Postgres
+│   ├── gateway/            OpenAI-compatible proxy, modes, drift checks, dashboard
+│   ├── storage/            logged calls, modes, keys and metrics on SQLite or Postgres
 │   ├── security/           API keys, PII scrubbing, encryption at rest
-│   ├── automation/         retrain worker
+│   ├── automation/         task discovery, retrain worker
 │   ├── hosted/             accounts metering and billing
 │   ├── onboarding.py       distiller init / doctor
-│   └── cli.py              `distiller ...`
+│   └── cli/                `distiller ...`
 ├── web/                    landing page (static, one file)
 ├── tests/
 └── deploy/

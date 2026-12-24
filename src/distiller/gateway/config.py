@@ -25,6 +25,7 @@ class TeacherSettings(BaseModel):
     # Used only when the client sends no Authorization header of its own.
     api_key_env: str = "OPENAI_API_KEY"
     timeout_seconds: float = 120
+    max_connections: int = 1000  # teacher calls in flight at once, per gateway process
 
     @property
     def api_key(self) -> str:
@@ -112,6 +113,20 @@ class ServingSettings(BaseModel):
         return self
 
 
+class PerformanceSettings(BaseModel):
+    # Task modes and API keys are cached in memory for this long. Changes made through
+    # this gateway apply at once; changes from other gateways or the CLI within this time.
+    cache_seconds: float = Field(1.0, ge=0)
+    # Student requests that arrive while the model is busy are answered together, up to
+    # this many per model pass. When more than max_waiting are queued, the teacher answers.
+    student_batch_size: int = Field(32, ge=1)
+    student_max_waiting: int = Field(512, ge=1)
+    # Calls are logged after the answer is sent, many per transaction. If the database is
+    # down or too slow, calls beyond max_waiting are answered but not logged.
+    log_batch_size: int = Field(256, ge=1)
+    log_max_waiting: int = Field(10_000, ge=1)
+
+
 class TaskSettings(BaseModel):
     mode: Mode = Mode.observe
     # A trained model folder, or "best" to use runs/<task>/best.json from `distiller train`.
@@ -134,6 +149,7 @@ class GatewayConfig(BaseModel):
     retrain: RetrainSettings = Field(default_factory=RetrainSettings)
     promote: PromoteSettings = Field(default_factory=PromoteSettings)
     hosted: HostedSettings = Field(default_factory=HostedSettings)
+    performance: PerformanceSettings = Field(default_factory=PerformanceSettings)
     tasks: dict[str, TaskSettings] = Field(default_factory=dict)
 
     def open_store(self):

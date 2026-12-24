@@ -20,5 +20,5 @@ We don't own a GPU. That's fine: most of the product doesn't need one, and the p
 ## Testing without any model
 
 - **Fake teacher**: a stub provider that returns canned answers, so gateway tests are free and fast.
-- **Fake student**: a stub that agrees with the teacher X% of the time, so router/promotion logic can be tested deterministically.
+- **Fake student**: a stub that agrees with the teacher X% of the time, so routing and promotion logic can be tested deterministically.
 - **Tiny random models**: a 2-layer BERT and a 2-layer Llama built locally run the whole `distiller train` flow on CPU in seconds. Scores are meaningless but every code path runs.

@@ -15,7 +15,7 @@ from distiller.gateway.config import GatewayConfig
 from distiller.security.crypto import FieldCipher
 from distiller.security.keys import generate_key, hash_key
 from distiller.storage.db import Store
-from tests.integration.test_gateway import FakeStudent, FakeUpstream
+from tests.integration.test_gateway import FakeStudent, FakeUpstream, wait_background
 
 
 @pytest.fixture
@@ -78,6 +78,7 @@ def test_valid_key_header_forwards_app_authorization(secure):
     r = post(client, {"X-Distiller-Key": key, "Authorization": "Bearer sk-app-own"})
     assert r.status_code == 200
     assert up.chat_calls()[0]["headers"]["authorization"] == "Bearer sk-app-own"
+    wait_background(app)
     assert app.state.store.query("SELECT api_key FROM calls")[0]["api_key"] == "web"
 
 
@@ -149,6 +150,7 @@ def test_pii_scrubbed_in_logs_and_student_input(secure):
         "4111" in up.chat_calls()[0]["body"]["messages"][0]["content"]
     )  # teacher sees the real text
     assert student.seen == ["card <CARD> lost, call <PHONE>"]
+    wait_background(app)
     row = app.state.store.query("SELECT input, request FROM calls")[0]
     assert row["input"] == "card <CARD> lost, call <PHONE>"
     assert "4111" not in row["request"] and "9876543210" not in row["request"]
@@ -159,6 +161,7 @@ def test_encrypted_logs_end_to_end(secure, monkeypatch, tmp_path):
     monkeypatch.setenv("DISTILLER_ENCRYPTION_KEY", key)
     client, app, _ = secure({"encrypt_logs": True})
     post(client, text="private message")
+    wait_background(app)
     raw = Store(tmp_path / "gw.db").query("SELECT input, teacher_output FROM calls")[0]
     assert raw["input"].startswith("enc:v1:") and raw["teacher_output"].startswith("enc:v1:")
     rows = list(app.state.store.export_training_rows("bank"))

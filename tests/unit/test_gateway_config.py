@@ -4,7 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from distiller.gateway.config import GatewayConfig, Mode
-from distiller.tasks.identify import identify, system_prompt
+from distiller.gateway.identify import identify, system_prompt
 
 
 def test_defaults():

@@ -17,7 +17,7 @@ from distiller.gateway.config import GatewayConfig
 from distiller.hosted.billing import compute_invoice, invoice_csv, month_bounds
 from distiller.security.keys import generate_key, hash_key
 from distiller.storage.db import Store
-from tests.integration.test_gateway import FakeStudent, FakeUpstream
+from tests.integration.test_gateway import FakeStudent, FakeUpstream, wait_background
 
 OCT = datetime(2026, 10, 15, tzinfo=UTC).timestamp()
 SEP = datetime(2026, 9, 15, tzinfo=UTC).timestamp()
@@ -139,6 +139,7 @@ def test_calls_are_tagged_and_stats_isolated(hosted):
     for _ in range(3):
         call(client, keys["acme-app"])
     call(client, keys["globex-app"])
+    wait_background(app)
     rows = app.state.store.query("SELECT account, api_key FROM calls ORDER BY id")
     assert [r["account"] for r in rows] == ["acme", "acme", "acme", "globex"]
     acme = client.get("/stats", headers={"X-Distiller-Key": keys["acme-admin"]}).json()
@@ -172,6 +173,7 @@ def test_account_admins_cannot_change_global_state(hosted):
 def test_usage_endpoint(hosted):
     client, app, keys = hosted
     call(client, keys["acme-app"])
+    wait_background(app)
     own = client.get("/account/usage", headers={"X-Distiller-Key": keys["acme-admin"]}).json()
     assert own["account"] == "acme" and own["lines"][0]["student_calls"] == 1
     # An account admin cannot read another account's bill.

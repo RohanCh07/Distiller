@@ -2,8 +2,10 @@
 
 Two ways to run the model:
 - LoadedStudent: weights loaded into the gateway process (encoder or LLM, CPU or GPU).
+  `answer(texts)` blocks; the gateway calls it from a worker thread with a batch.
 - RemoteStudent: an LLM student served by vLLM (or any OpenAI-compatible server that
   returns token logprobs). The gateway only keeps the calibration and threshold.
+  `await answer_async(text)` is one request each: vLLM batches concurrent ones itself.
 """
 
 import json
@@ -17,6 +19,7 @@ from typing import Any
 import httpx
 
 from distiller.eval.calibration import Calibrator
+from distiller.http_client import async_client
 from distiller.spec import TaskSpec, TaskType
 from distiller.training.base import META_FILE, Prediction, Student
 
@@ -57,6 +60,10 @@ class LoadedStudent(_Routed):
     def spec(self) -> TaskSpec:
         return self.student.spec
 
+    @property
+    def max_batch(self) -> int:
+        return self.student.max_batch
+
     def answer(self, inputs: list[str]) -> list[Answer]:
         with self._lock:
             preds = self.student.predict(inputs)
@@ -79,7 +86,7 @@ class RemoteStudent(_Routed):
         model: str | None = None,
         api_key: str | None = None,
         timeout: float = 30,
-        transport: httpx.BaseTransport | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
     ):
         self.model_dir = Path(model_dir)
         meta = json.loads((self.model_dir / META_FILE).read_text())
@@ -90,9 +97,7 @@ class RemoteStudent(_Routed):
         self.model = model or self._spec.name
         self._load_routing(self.model_dir)
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-        self.client = httpx.Client(
-            base_url=url.rstrip("/"), timeout=timeout, headers=headers, transport=transport
-        )
+        self.client = async_client(url, timeout, headers=headers, transport=transport)
 
     @property
     def spec(self) -> TaskSpec:
@@ -121,12 +126,15 @@ class RemoteStudent(_Routed):
             }
         return body
 
-    def _predict_one(self, text: str) -> Prediction:
+    async def answer_async(self, text: str) -> Answer:
+        r = await self.client.post("/chat/completions", json=self._body(text))
+        r.raise_for_status()
+        return self._route([self._parse(r.json())])[0]
+
+    def _parse(self, reply: dict) -> Prediction:
         from distiller.training.lora_llm import parse_output
 
-        r = self.client.post("/chat/completions", json=self._body(text))
-        r.raise_for_status()
-        choice = r.json()["choices"][0]
+        choice = reply["choices"][0]
         content = choice["message"].get("content") or ""
         logprobs = [
             t["logprob"]
@@ -136,8 +144,8 @@ class RemoteStudent(_Routed):
         conf = math.exp(sum(logprobs) / len(logprobs)) if logprobs else 0.0
         return Prediction(parse_output(self.spec, content), conf)
 
-    def answer(self, inputs: list[str]) -> list[Answer]:
-        return self._route([self._predict_one(t) for t in inputs])
+    async def aclose(self) -> None:
+        await self.client.aclose()
 
 
 def load_student(model_dir: str | Path, serving=None):
