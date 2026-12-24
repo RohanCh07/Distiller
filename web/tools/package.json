@@ -1,0 +1,15 @@
+{
+  "private": true,
+  "description": "Rebuilds the parts of the site that are worked out ahead of time. See ../README.md.",
+  "scripts": {
+    "three": "esbuild three-entry.js --bundle --minify --format=iife --global-name=THREE --target=es2020 --legal-comments=inline --outfile=../js/three.min.js",
+    "beads": "node settle.mjs && node hidden.mjs",
+    "light": "node export.mjs && python light.py bake still 900 && python light.py bake rack 900 && python light.py bake batch 900 && python light.py pack",
+    "pictures": "node pictures.mjs"
+  },
+  "dependencies": {
+    "esbuild": "^0.28.2",
+    "playwright": "^1.56.0",
+    "three": "0.187.0"
+  }
+}

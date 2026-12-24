@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<!-- Draws one shot of the scene for pictures.mjs. -->
+<html lang="en">
+<meta charset="utf-8">
+<link rel="stylesheet" href="../site.css">
+<style>html,body{height:100%}canvas{position:fixed;inset:0;width:100%;height:100%}</style><canvas id="c"></canvas>
+<script>const g = WebGL2RenderingContext.prototype.getParameter; WebGL2RenderingContext.prototype.getParameter = function (k) { return k === 37446 ? "" : g.call(this, k); }; // full quality, also without a graphics card</script>
+<script src="../js/three.min.js"></script>
+<script src="../js/colours.js"></script>
+<script src="../js/data.js"></script>
+<script src="../js/shapes.js"></script>
+<script src="../js/physics.js"></script>
+<script src="../js/resting.js"></script>
+<script src="../js/floorlight.js"></script>
+<script src="../js/labels.js"></script>
+<script src="../js/looks.js"></script>
+<script src="../js/parts.js"></script>
+<script src="../js/beads.js"></script>
+<script src="../js/flow.js"></script>
+<script src="../js/cut.js"></script>
+<script src="../js/stage.js"></script>
+<script>
+  // window: the part of the picture that the shot's box fills. The page places the picture by the same numbers (site.css).
+  async function picture(shot, box) {
+    await Promise.all(['900 40px "Fraunces"', '700 40px "Hanken Grotesk"'].map((f) => document.fonts.load(f)));
+    if (!window.stage) { window.stage = new Distiller.Stage(document.getElementById("c"), { calm: true }); await stage.ready; stage.cut.fall = 0; }
+    Object.assign(Distiller.SHOTS[shot], { wide: box, tall: box, upright: undefined });
+    stage.quality(0); stage.resize(); stage.view = null; stage.aim(shot, shot, 0);
+    for (let i = 0; i < 30; i++) stage.update(1 / 30);
+    await new Promise((r) => setTimeout(r, 200));
+    stage.shadowsOld = true; stage.update(0.01); stage.render();
+    return document.getElementById("c").toDataURL("image/webp", 0.88);
+  }
+</script>
+</html>

@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<!-- The card people see when the link is shared (img/share.jpg) and the icon for phone home screens (img/touch-icon.png). pictures.mjs takes both. -->
+<html lang="en">
+<meta charset="utf-8">
+<link rel="stylesheet" href="../site.css">
+<style>
+  html { font-size: 16px; } body { background: #fff; }
+  #card { position: relative; width: 1200px; height: 630px; overflow: hidden; background: var(--ground); }
+  #card h1 { position: absolute; inset: 40px 0 auto; text-align: center; font-size: 66px; }
+  #card .giant { bottom: 34px; z-index: 0; font-size: 332px; }
+  #card .still { --unit: 70.2px; position: absolute; left: calc(624px - 4.35 * var(--unit)); top: calc(613px - 6.237 * var(--unit)); width: calc(10 * var(--unit)); }   /* on the letters s, t, i, l, l */
+  #icon { display: grid; place-items: center; width: 180px; height: 180px; margin-top: 20px; background: var(--ground); }
+  #icon svg { width: 118px; }
+</style>
+<div id="card">
+  <p class="giant">Di<span>still</span>er</p>
+  <img class="still" src="../img/still.webp" alt="">
+  <h1>Got a prompt you run all day?<br>Put it in the pot.</h1>
+</div>
+<div id="icon"><svg viewBox="0 0 32 32"><circle cx="11" cy="21" r="9.5" fill="currentColor"/><path d="M11 13V9.5C11 5 14 3 17.5 3S27 5.2 27 11.5" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"/><circle class="drop" cx="27" cy="20.5" r="3.5"/></svg></div>
+</html>
