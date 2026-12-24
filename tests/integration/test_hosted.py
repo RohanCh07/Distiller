@@ -147,6 +147,10 @@ def test_calls_are_tagged_and_stats_isolated(hosted):
     assert platform["tasks"][0]["calls"] == 4
     ts = client.get("/stats/timeseries", headers={"X-Distiller-Key": keys["acme-admin"]}).json()
     assert sum(p["calls"] for p in ts["points"]) == 3
+    h = {"X-Distiller-Key": keys["acme-admin"]}
+    task = rows and client.get("/stats", headers=h).json()["tasks"][0]["task"]
+    assert client.get(f"/stats/task/{task}", headers=h).json()["calls"] == 3
+    assert len(client.get("/stats/recent", headers=h).json()["calls"]) == 3
 
 
 def test_account_admins_cannot_change_global_state(hosted):

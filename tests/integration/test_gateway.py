@@ -503,6 +503,29 @@ def test_dashboard_page_and_its_data(gateway):
     assert client.get("/health").json() == {"ok": True, "students": ["banking77"]}
 
 
+def test_task_insights_and_recent_calls(gateway):
+    client, app, _ = gateway("shadow", student=FakeStudent(confidence=0.95), audit_rate=0)
+    for i in range(4):
+        ask(client, f"card late {i}")
+    wait_background(app)
+    r = client.get("/stats/task/banking77?hours=1").json()
+    assert r["task"] == "banking77" and r["mode"] == "shadow" and r["has_student"]
+    assert r["calls"] == 4 and r["compared"] == 4 and r["agreement"] == 1.0
+    assert r["threshold"] == 0.9 and r["policy"]["demote_min_agreement"] == 0.92
+    assert sum(b["shadow"] for b in r["confidence_histogram"]) == 4
+    assert r["reliability"][0]["n"] == 4 and r["reliability"][0]["agreement"] == 1.0
+    cut = {w["threshold"]: w for w in r["whatif"]}
+    assert cut[0.9]["coverage"] == 1.0 and cut[0.96]["coverage"] == 0.0
+    assert [p["source"] for p in r["agreement_series"]] == ["shadow"]
+    assert r["latency"]["teacher_p50"] is not None
+
+    calls = client.get("/stats/recent?task=banking77&limit=2").json()["calls"]
+    assert len(calls) == 2 and calls[0]["id"] > calls[1]["id"]
+    assert calls[0]["input"] == "card late 3" and calls[0]["teacher_output"] == "card_arrival"
+    assert calls[0]["student_output"] == "card_arrival" and calls[0]["agree"] == 1
+    assert client.get("/stats/recent?route=student").json()["calls"] == []
+
+
 def test_exported_logs_are_valid_training_data(gateway, tmp_path):
     client, app, _ = gateway(
         "observe",

@@ -387,6 +387,42 @@ class Store:
             q = q.replace("CAST(ts / ? AS INTEGER) * ?", "FLOOR(ts / ?) * ?")
         return self._run(q, params, fetch="all")
 
+    def call_metrics(
+        self, task: str, since_ts: float, account: str | None = None, limit: int = 50_000
+    ) -> list[dict[str, Any]]:
+        """Numbers only (no content) for one task's recent calls, newest first."""
+        sql = (
+            "SELECT ts, mode, route, audited, student_confidence, agree, teacher_ms, student_ms "
+            "FROM calls WHERE task = ? AND ts >= ?"
+        )
+        params: list[Any] = [task, since_ts]
+        if account is not None:
+            sql += " AND account = ?"
+            params.append(account)
+        params.append(limit)
+        return self._run(sql + " ORDER BY id DESC LIMIT ?", params, fetch="all")
+
+    def recent_calls(
+        self,
+        limit: int = 50,
+        task: str | None = None,
+        route: str | None = None,
+        account: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """The latest calls with their (decrypted) content, newest first."""
+        sql = (
+            "SELECT id, ts, task, mode, route, audited, input, teacher_output, student_output, "
+            "student_confidence, agree, teacher_ms, student_ms FROM calls WHERE 1 = 1"
+        )
+        params: list[Any] = []
+        for col, val in (("task", task), ("route", route), ("account", account)):
+            if val is not None:
+                sql += f" AND {col} = ?"
+                params.append(val)
+        params.append(limit)
+        rows = self._run(sql + " ORDER BY id DESC LIMIT ?", params, fetch="all")
+        return [self._reveal(r) for r in rows]
+
     # ---------- export ----------
 
     def export_training_rows(self, task: str):

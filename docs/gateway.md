@@ -65,10 +65,19 @@ An adapter folder is served as a LoRA on its base model; a merged export
 
 ## Dashboard
 
-`/dashboard` shows traffic by route over time, share served by the student, fallbacks, shadow
-and audit agreement, latency, estimated teacher spend avoided (enter your teacher's prices), mode
-switches, events, retrain jobs and discovered tasks. The page itself holds no data; it reads
-`/stats` and `/stats/timeseries` with the admin key (open `/dashboard?key=dk-...` once).
+`/dashboard` is the control panel for every task. Per task it shows traffic by route over time,
+student coverage, teacher agreement with its Wilson lower bound, p50 latency of student and
+teacher, and estimated teacher spend avoided (enter your teacher's prices). Three panels watch
+quality: a live calibration plot (stated confidence against how often the teacher agreed), the
+confidence histogram with the routing cut-off (drag across it to see how much traffic another
+cut-off would keep, and how often the teacher agreed on those), and agreement over time against
+the demotion floor. Below that: the latest requests with both answers (click a row for the
+detail, filter with text, `route:fallback` or `disagree`, export CSV), mode switching, events,
+retrain jobs and discovered tasks. Keys: `j`/`k` switch tasks, `1`-`4` time range, `/` filter,
+`t` theme, space pauses the 10 s refresh.
+
+The page itself holds no data; it reads the endpoints below with the admin key (open
+`/dashboard?key=dk-...` once, or paste the key when it asks).
 
 ## Endpoints
 
@@ -79,6 +88,8 @@ switches, events, retrain jobs and discovered tasks. The page itself holds no da
 | `GET /health` | none | liveness, loaded students |
 | `GET /dashboard` | none (shell only) | UI |
 | `GET /stats`, `GET /stats/timeseries` | admin | numbers |
+| `GET /stats/task/{task}?hours=` | admin | confidence histogram, calibration, cut-off what-if, agreement over time, latency |
+| `GET /stats/recent?task=&route=&limit=` | admin | latest calls with inputs and both answers (customer content) |
 | `POST /admin/tasks/{task}/mode` | admin | switch mode |
 | `POST /admin/tasks/{task}/reload` | admin | reload the student from disk |
 | `POST /admin/tasks/{task}/retrain` | admin | queue a retrain |

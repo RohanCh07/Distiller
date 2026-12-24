@@ -99,6 +99,7 @@ Distiller/
 │   ├── hosted/             accounts metering and billing
 │   ├── onboarding.py       distiller init / doctor
 │   └── cli.py              `distiller ...`
+├── web/                    landing page (static, one file)
 ├── tests/
 └── deploy/
 ```

@@ -13,6 +13,7 @@ Fails open: if anything in Distiller breaks, the request goes straight to the te
 import asyncio
 import json
 import logging
+import math
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -600,6 +601,50 @@ def create_app(config: GatewayConfig, transport: httpx.AsyncBaseTransport | None
         since = time.time() - hours * 3600
         points = store.timeseries(bucket, since, account=scope(caller))
         return {"bucket": bucket, "points": points}
+
+    @app.get("/stats/task/{task}")
+    def task_insights(task: str, request: Request, hours: float = 24) -> dict:
+        """Confidence, calibration, agreement and latency for one task (dashboard panels)."""
+        from distiller.gateway.insights import offline_routing, task_report
+
+        caller = require_admin(request)
+        hours = min(max(hours, 1 / 60), 24 * 90)
+        rows = store.call_metrics(task, time.time() - hours * 3600, account=scope(caller))
+        report = task_report(rows, hours)
+        student = students.get(task)
+        threshold = getattr(student, "threshold", None)
+        report.update(
+            task=task,
+            hours=hours,
+            mode=mode_of(task).value,
+            has_student=student is not None,
+            threshold=None if threshold is None or math.isinf(threshold) else threshold,
+            model_dir=loaded_from.get(task),
+            offline=offline_routing(loaded_from.get(task)),
+            policy={
+                "audit_rate": config.audit_rate,
+                "demote_min_agreement": config.demote.min_agreement,
+                "demote_window": config.demote.window,
+                "promote_enabled": config.promote.enabled,
+                "promote_min_agreement": config.promote.min_agreement,
+            },
+        )
+        return report
+
+    @app.get("/stats/recent")
+    def recent_calls(
+        request: Request, task: str | None = None, route: str | None = None, limit: int = 50
+    ) -> dict:
+        """The latest calls with inputs and both answers (admin only: this is customer content)."""
+        caller = require_admin(request)
+        rows = store.recent_calls(
+            max(1, min(limit, 500)), task=task, route=route, account=scope(caller)
+        )
+        for r in rows:
+            for f, cap in (("input", 2000), ("teacher_output", 1000), ("student_output", 1000)):
+                if isinstance(r.get(f), str) and len(r[f]) > cap:
+                    r[f] = r[f][:cap] + "…"
+        return {"calls": rows}
 
     @app.get("/dashboard", response_class=HTMLResponse)
     def dashboard() -> str:
