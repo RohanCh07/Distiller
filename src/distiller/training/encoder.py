@@ -10,7 +10,12 @@ from typing import Any
 
 from distiller.data.io import Example
 from distiller.spec import TaskType
-from distiller.training.base import Prediction, Student, warmup_steps
+from distiller.training.base import (
+    Prediction,
+    Student,
+    similar_length_batches,
+    warmup_steps,
+)
 
 
 class EncoderStudent(Student):
@@ -92,24 +97,21 @@ class EncoderStudent(Student):
 
         device = "cuda" if torch.cuda.is_available() else "cpu"
         self.model.to(device)
-        batch_size = self.hparams["batch_size"] * 2
-        preds: list[Prediction] = []
-        with torch.no_grad():
-            for i in range(0, len(inputs), batch_size):
+        preds: list[Prediction | None] = [None] * len(inputs)
+        with torch.inference_mode():
+            for batch in similar_length_batches(inputs, self.max_batch):
                 enc = self.tokenizer(
-                    inputs[i : i + batch_size],
+                    [inputs[i] for i in batch],
                     truncation=True,
                     max_length=self.hparams["max_length"],
                     padding=True,
                     return_tensors="pt",
                 ).to(device)
                 logits = self.model(**enc).logits.float().cpu()
-                probs = logits.softmax(-1)
-                for row_logits, row_probs in zip(logits, probs):
-                    idx = int(row_probs.argmax())
-                    preds.append(
-                        Prediction(self.labels[idx], float(row_probs[idx]), row_logits.tolist())
-                    )
+                best = logits.softmax(-1).max(-1)
+                rows = zip(batch, best.indices.tolist(), best.values.tolist(), logits.tolist())
+                for i, label, confidence, row_logits in rows:
+                    preds[i] = Prediction(self.labels[label], confidence, row_logits)
         return preds
 
     def save(self, out_dir: Path) -> None:

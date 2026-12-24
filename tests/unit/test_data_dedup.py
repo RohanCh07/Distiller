@@ -1,4 +1,13 @@
-from distiller.data.dedup import near_duplicate_groups, normalize, remove_exact_duplicates
+import pytest
+
+from distiller.data.dedup import (
+    _shingle_hashes,
+    _shingles,
+    _stable_hash,
+    near_duplicate_groups,
+    normalize,
+    remove_exact_duplicates,
+)
 from distiller.data.io import Example
 
 
@@ -63,3 +72,10 @@ def test_group_ids_are_dense():
     rows = [ex(i, t) for i, t in enumerate(["aaaa bbbb", "cccc dddd", "aaaa bbbb", "eeee ffff"])]
     g = near_duplicate_groups(rows, 0.9)
     assert sorted(set(g)) == list(range(len(set(g))))
+
+
+@pytest.mark.parametrize(
+    "text", ["", "abc", "my card has not arrived", "मेरा कार्ड नहीं आया", "café au lait"]
+)
+def test_vectorised_hashes_match_the_plain_ones(text):
+    assert set(_shingle_hashes(text).tolist()) == {_stable_hash(s) for s in _shingles(text)}

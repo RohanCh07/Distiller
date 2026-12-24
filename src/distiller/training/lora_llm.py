@@ -13,6 +13,8 @@ schema are treated as "no answer" and fall back to the teacher.
 import json
 import math
 import time
+from functools import cached_property
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +22,12 @@ import jsonschema
 
 from distiller.data.io import Example, serialize_output
 from distiller.spec import TaskType
-from distiller.training.base import Prediction, Student, warmup_steps
+from distiller.training.base import (
+    Prediction,
+    Student,
+    similar_length_batches,
+    warmup_steps,
+)
 
 IGNORE = -100
 
@@ -213,25 +220,36 @@ class LoraLLMStudent(Student):
     def _parse(self, text: str) -> Any:
         return parse_output(self.spec, text)
 
-    def _constraint(self):
-        """prefix_allowed_tokens_fn forcing schema-valid JSON, or None if unavailable."""
-        if not (
+    @cached_property
+    def _constrained(self) -> bool:
+        """Force valid JSON while generating? Needs a schema and lm-format-enforcer."""
+        return bool(
             self.spec.type == TaskType.extraction
             and self.spec.output_schema
             and self.hparams.get("constrained_decoding", True)
-        ):
+            and find_spec("lmformatenforcer")
+        )
+
+    @property
+    def max_batch(self) -> int:
+        # The enforcer tracks state per sequence; batch size 1 keeps that simple and safe.
+        return 1 if self._constrained else super().max_batch
+
+    def _constraint(self):
+        """prefix_allowed_tokens_fn forcing schema-valid JSON, or None if unavailable."""
+        if not self._constrained:
             return None
         try:
             from lmformatenforcer import JsonSchemaParser
             from lmformatenforcer.integrations.transformers import (
+                build_token_enforcer_tokenizer_data,
                 build_transformers_prefix_allowed_tokens_fn,
             )
-        except ImportError as e:
-            print(f"constrained decoding unavailable ({e}); using schema validation only")
-            return None
-        try:
+
+            if not hasattr(self, "_vocabulary"):  # decodes every token: seconds, so do it once
+                self._vocabulary = build_token_enforcer_tokenizer_data(self.tokenizer)
             parser = JsonSchemaParser(self.spec.output_schema)
-            return build_transformers_prefix_allowed_tokens_fn(self.tokenizer, parser)
+            return build_transformers_prefix_allowed_tokens_fn(self._vocabulary, parser)
         except Exception as e:  # unusual tokenizer or schema: fall back to validate-after
             print(f"constrained decoding unavailable ({e}); using schema validation only")
             return None
@@ -245,12 +263,10 @@ class LoraLLMStudent(Student):
         self.tokenizer.padding_side = "left"
         eos = self.tokenizer.eos_token_id
         constraint = self._constraint()
-        # The enforcer tracks state per sequence; batch size 1 keeps that simple and safe.
-        batch_size = 1 if constraint else self.hparams["batch_size"] * 2
-        preds: list[Prediction] = []
-        with torch.no_grad():
-            for i in range(0, len(inputs), batch_size):
-                prompts = [self._prompt(x) for x in inputs[i : i + batch_size]]
+        preds: list[Prediction | None] = [None] * len(inputs)
+        with torch.inference_mode():
+            for batch in similar_length_batches(inputs, self.max_batch):
+                prompts = [self._prompt(inputs[i]) for i in batch]
                 enc = self.tokenizer(
                     prompts,
                     return_tensors="pt",
@@ -287,12 +303,12 @@ class LoraLLMStudent(Student):
                     .cpu()
                 )
                 generated = out.sequences[:, enc["input_ids"].shape[1] :].cpu()
-                for tokens, logprobs in zip(generated.tolist(), scores.tolist()):
+                for i, tokens, logprobs in zip(batch, generated.tolist(), scores.tolist()):
                     n = tokens.index(eos) + 1 if eos in tokens else len(tokens)
                     finite = [lp for lp in logprobs[:n] if math.isfinite(lp)]
                     mean_lp = sum(finite) / max(len(finite), 1)
                     text = self.tokenizer.decode(tokens[:n], skip_special_tokens=True)
-                    preds.append(Prediction(self._parse(text), math.exp(mean_lp)))
+                    preds[i] = Prediction(self._parse(text), math.exp(mean_lp))
         self.tokenizer.padding_side = "right"
         return preds
 

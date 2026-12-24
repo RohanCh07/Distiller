@@ -10,6 +10,7 @@ import re
 import unicodedata
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from functools import lru_cache
 
 import numpy as np
 
@@ -17,6 +18,8 @@ from distiller.data.io import Example, serialize_output
 
 _WS = re.compile(r"\s+")
 _PRIME = (1 << 31) - 1
+_SHINGLE = 5  # characters
+_FNV_START, _FNV_PRIME = 0xCBF29CE484222325, 0x100000001B3
 
 
 def normalize(text: str) -> str:
@@ -51,19 +54,31 @@ def remove_exact_duplicates(examples: list[Example]) -> DedupResult:
     return DedupResult(kept, exact, conflicts, samples)
 
 
-def _shingles(text: str, k: int = 5) -> set[str]:
-    text = normalize(text)
-    if len(text) <= k:
+def _shingles(text: str) -> set[str]:
+    if len(text) <= _SHINGLE:
         return {text}
-    return {text[i : i + k] for i in range(len(text) - k + 1)}
+    return {text[i : i + _SHINGLE] for i in range(len(text) - _SHINGLE + 1)}
 
 
+@lru_cache(maxsize=200_000)
 def _stable_hash(s: str) -> int:
     # Python's hash() is salted per process; use a fixed FNV-1a so runs are reproducible.
-    h = 0xCBF29CE484222325
+    h = _FNV_START
     for b in s.encode():
-        h = ((h ^ b) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+        h = ((h ^ b) * _FNV_PRIME) & 0xFFFFFFFFFFFFFFFF
     return h % _PRIME
+
+
+def _shingle_hashes(text: str) -> np.ndarray:
+    """_stable_hash of each shingle (repeated ones may appear twice)."""
+    if not text.isascii() or len(text) <= _SHINGLE:
+        return np.array([_stable_hash(s) for s in _shingles(text)], dtype=np.uint64)
+    # One byte per character: hash all shingles together, one byte position at a time.
+    data = np.frombuffer(text.encode(), dtype=np.uint8).astype(np.uint64)
+    h = np.full(len(data) - _SHINGLE + 1, _FNV_START, dtype=np.uint64)
+    for i in range(_SHINGLE):
+        h = (h ^ data[i : i + len(h)]) * np.uint64(_FNV_PRIME)
+    return h % np.uint64(_PRIME)
 
 
 def near_duplicate_groups(
@@ -76,11 +91,15 @@ def near_duplicate_groups(
     a = rng.integers(1, _PRIME, size=num_perm, dtype=np.uint64)
     b = rng.integers(0, _PRIME, size=num_perm, dtype=np.uint64)
 
-    shingle_sets = [_shingles(ex.input) for ex in examples]
+    texts = [normalize(ex.input) for ex in examples]
     signatures = np.empty((n, num_perm), dtype=np.uint64)
-    for i, sh in enumerate(shingle_sets):
-        h = np.fromiter((_stable_hash(s) for s in sh), dtype=np.uint64, count=len(sh))
+    for i, text in enumerate(texts):
+        h = _shingle_hashes(text)
         signatures[i] = ((a[:, None] * h[None, :] + b[:, None]) % _PRIME).min(axis=1)
+
+    @lru_cache(maxsize=1000)  # only candidate pairs need these; all of them would fill memory
+    def shingles(i: int) -> set[str]:
+        return _shingles(texts[i])
 
     parent = list(range(n))
 
@@ -103,7 +122,7 @@ def near_duplicate_groups(
                 if pair in checked or find(i) == find(j):
                     continue
                 checked.add(pair)
-                s1, s2 = shingle_sets[i], shingle_sets[j]
+                s1, s2 = shingles(i), shingles(j)
                 if len(s1 & s2) / len(s1 | s2) >= threshold:
                     parent[find(j)] = find(i)
 

@@ -37,6 +37,11 @@ class Student(ABC):
     def model_id(self) -> str:
         return self.hparams["model"]
 
+    @property
+    def max_batch(self) -> int:
+        """Most inputs predict() runs in one model pass."""
+        return self.hparams["batch_size"] * 2
+
     @abstractmethod
     def fit(self, train: list[Example], val: list[Example], out_dir: Path) -> dict[str, Any]:
         """Train; return a small dict of training facts (time, steps, params)."""
@@ -54,7 +59,7 @@ class Student(ABC):
         """Release model memory (used between sweep trials)."""
         import gc
 
-        for attr in ("model", "tokenizer"):
+        for attr in ("model", "tokenizer", "_vocabulary"):
             if hasattr(self, attr):
                 delattr(self, attr)
         gc.collect()
@@ -87,6 +92,12 @@ class Student(ABC):
         student = backend(TaskSpec.model_validate(meta["spec"]), meta["labels"], meta["hparams"])
         student._load_weights(model_dir)
         return student
+
+
+def similar_length_batches(inputs: list[str], size: int) -> list[list[int]]:
+    """Positions of the inputs, in batches of similar length: less padding, faster passes."""
+    order = sorted(range(len(inputs)), key=lambda i: len(inputs[i]))
+    return [order[i : i + size] for i in range(0, len(order), size)]
 
 
 def warmup_steps(n_train: int, batch_size: int, grad_accum: int, hp: dict[str, Any]) -> int:

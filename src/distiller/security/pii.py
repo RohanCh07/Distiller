@@ -97,24 +97,34 @@ _RULES: list[tuple[str, re.Pattern, Callable[[str], bool] | None]] = [
 ]
 
 
+_DIGIT = re.compile(r"\d")
+
+
+def _replacer(kind: str, check: Callable[[str], bool] | None) -> Callable[[re.Match], str]:
+    placeholder = f"<{kind.upper()}>"
+    return lambda m: placeholder if check is None or check(m.group(0)) else m.group(0)
+
+
 class Scrubber:
     def __init__(self, kinds: Iterable[str] = ALL_KINDS):
         kinds = set(kinds)
         unknown = kinds - set(ALL_KINDS)
         if unknown:
             raise ValueError(f"unknown PII kinds {sorted(unknown)}; choose from {ALL_KINDS}")
-        self.rules = [r for r in _RULES if r[0] in kinds]
+        rules = [(k, pattern, _replacer(k, check)) for k, pattern, check in _RULES if k in kinds]
+        self._email_rules = [r[1:] for r in rules if r[0] == "email"]
+        self._digit_rules = [r[1:] for r in rules if r[0] != "email"]
 
     def scrub(self, text: str | None) -> str | None:
         if not text:
             return text
-        for kind, pattern, check in self.rules:
-            placeholder = f"<{kind.upper()}>"
-
-            def repl(m: re.Match, check=check, placeholder=placeholder) -> str:
-                return placeholder if check is None or check(m.group(0)) else m.group(0)
-
-            text = pattern.sub(repl, text)
+        # Most texts hold neither an @ nor a digit; then no rule can match.
+        if "@" in text:
+            for pattern, replace in self._email_rules:
+                text = pattern.sub(replace, text)
+        if _DIGIT.search(text):
+            for pattern, replace in self._digit_rules:
+                text = pattern.sub(replace, text)
         return text
 
     def scrub_messages(self, messages: list[dict]) -> list[dict]:
